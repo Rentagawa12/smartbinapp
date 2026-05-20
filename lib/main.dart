@@ -252,6 +252,7 @@ class _SmartBinHomeState extends State<SmartBinHome> {
         case 'STOP_OBSTACLE':
           return Colors.redAccent;
         case 'RETURNING':
+          return Colors.blueAccent;
         case 'READY':
         case 'TRASH_READY':
           return Colors.greenAccent;
