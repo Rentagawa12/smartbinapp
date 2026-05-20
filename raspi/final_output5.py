@@ -48,6 +48,7 @@ HX_SCK = 21
 
 # Front ultrasonic obstacle threshold (cm)
 OBSTACLE_THRESHOLD = 15
+SPEED_CM_PER_SEC = 10
 
 # =========================
 # GPIO SETUP
@@ -157,12 +158,43 @@ def is_obstacle_present():
 def ensure_no_obstacle():
     """If an obstacle is present, stop and wait until it's gone before returning."""
     if is_obstacle_present():
+        global obstacle_notified, state
         print(f"Obstacle detected within {OBSTACLE_THRESHOLD} cm — stopping")
         stop()
+        # update state and notify once
+        state = "STOP_OBSTACLE"
+        try:
+            db.collection("smartbin").document("status").set({
+                "status": state,
+                "weight": read_weight(),
+                "distance": read_distance()
+            })
+        except Exception:
+            pass
+
+        if not obstacle_notified:
+            try:
+                send_obstacle_notification()
+            except Exception:
+                pass
+            obstacle_notified = True
+
         # wait until clear
         while is_obstacle_present():
             time.sleep(0.2)
+
         print("Obstacle cleared — resuming")
+        obstacle_notified = False
+        # resume moving
+        state = "ACTIVE"
+        try:
+            db.collection("smartbin").document("status").set({
+                "status": state,
+                "weight": read_weight(),
+                "distance": read_distance()
+            })
+        except Exception:
+            pass
 
 # =========================
 # NOTIFICATION HELPERS
@@ -180,6 +212,52 @@ def send_pickup_notification(location="SmartBin"):
         print('Notification sent:', resp)
     except Exception as e:
         print('Failed to send notification:', e)
+
+
+def send_obstacle_notification():
+    try:
+        msg = messaging.Message(
+            notification=messaging.Notification(
+                title=f"Robot stopped — obstacle detected",
+                body="The robot stopped because an obstacle was detected in front."
+            ),
+            topic='smartbin_pickup'
+        )
+        resp = messaging.send(msg)
+        print('Obstacle notification sent:', resp)
+    except Exception as e:
+        print('Failed to send obstacle notification:', e)
+
+
+def send_move_notification(eta_seconds=0):
+    try:
+        eta_text = f"ETA: {eta_seconds}s" if eta_seconds > 0 else "ETA unknown"
+        msg = messaging.Message(
+            notification=messaging.Notification(
+                title=f"Robot started moving",
+                body=f"Robot is moving. {eta_text}"
+            ),
+            topic='smartbin_pickup'
+        )
+        resp = messaging.send(msg)
+        print('Move notification sent:', resp)
+    except Exception as e:
+        print('Failed to send move notification:', e)
+
+
+def send_returned_notification():
+    try:
+        msg = messaging.Message(
+            notification=messaging.Notification(
+                title="Robot returned to post",
+                body="The robot has successfully returned to its post."
+            ),
+            topic='smartbin_pickup'
+        )
+        resp = messaging.send(msg)
+        print('Returned notification sent:', resp)
+    except Exception as e:
+        print('Failed to send returned notification:', e)
 
 # =========================
 # STARTUP
@@ -202,6 +280,7 @@ return_mode = False
 return_started = False
 start_ignore = False
 notified = False
+obstacle_notified = False
 
 # =========================
 # MAIN LOOP
@@ -223,6 +302,16 @@ try:
                 stop()
                 return_mode = True
                 return_started = False
+                # mark status as RETURNING for UI
+                state = "RETURNING"
+                try:
+                    db.collection("smartbin").document("status").set({
+                        "status": state,
+                        "weight": read_weight(),
+                        "distance": read_distance()
+                    })
+                except Exception:
+                    pass
 
                 # clear command so it doesn't re-trigger
                 db.collection("smartbin").document("command").set({
@@ -260,6 +349,19 @@ try:
                 return_mode = False
                 return_started = False
                 state = "IDLE"
+                try:
+                    db.collection("smartbin").document("status").set({
+                        "status": state,
+                        "weight": read_weight(),
+                        "distance": read_distance()
+                    })
+                except Exception:
+                    pass
+                # notify that robot returned to post
+                try:
+                    send_returned_notification()
+                except Exception:
+                    pass
                 notified = False
                 continue
 
@@ -295,6 +397,24 @@ try:
                 state = "ACTIVE"
                 start_ignore = False
                 stop()
+                # estimate ETA based on top distance reading
+                try:
+                    eta = int(max(5, distance / SPEED_CM_PER_SEC))
+                except Exception:
+                    eta = 0
+                try:
+                    send_move_notification(eta_seconds=eta)
+                except Exception:
+                    pass
+                try:
+                    db.collection("smartbin").document("status").set({
+                        "status": state,
+                        "weight": weight,
+                        "distance": distance,
+                        "eta_seconds": eta
+                    })
+                except Exception:
+                    pass
                 time.sleep(1)
 
             # ULTRASONIC TRIGGER
@@ -306,6 +426,23 @@ try:
                 state = "ACTIVE"
                 start_ignore = False
                 stop()
+                try:
+                    eta = int(max(5, distance / SPEED_CM_PER_SEC))
+                except Exception:
+                    eta = 0
+                try:
+                    send_move_notification(eta_seconds=eta)
+                except Exception:
+                    pass
+                try:
+                    db.collection("smartbin").document("status").set({
+                        "status": state,
+                        "weight": weight,
+                        "distance": distance,
+                        "eta_seconds": eta
+                    })
+                except Exception:
+                    pass
                 time.sleep(1)
 
             # SEND DATA TO FIREBASE
@@ -332,11 +469,21 @@ try:
                     forward()
                     continue
 
-            # STOP WHEN BOTH BLACK
+            # STOP WHEN BOTH BLACK -> PICKUP READY
             if l == 0 and r == 0:
-                print("BOTH SENSORS BLACK → STOP")
+                print("BOTH SENSORS BLACK → PICKUP_READY")
                 stop()
-                state = "STOP"
+                state = "PICKUP_READY"
+
+                # write PICKUP_READY to Firestore so UI updates
+                try:
+                    db.collection("smartbin").document("status").set({
+                        "status": state,
+                        "weight": read_weight(),
+                        "distance": read_distance()
+                    })
+                except Exception:
+                    pass
 
                 # send notification once when we reach pickup
                 if not notified:

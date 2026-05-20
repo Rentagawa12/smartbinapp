@@ -1,0 +1,17 @@
+[Unit]
+Description=SmartBin Raspberry Pi service
+After=network.target
+
+[Service]
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/smartbin_app/raspi
+ExecStart=/usr/bin/python3 /home/pi/smartbin_app/raspi/final_output5.py
+Restart=always
+RestartSec=5
+StandardOutput=syslog
+StandardError=syslog
+SyslogIdentifier=smartbin
+
+[Install]
+WantedBy=multi-user.target
